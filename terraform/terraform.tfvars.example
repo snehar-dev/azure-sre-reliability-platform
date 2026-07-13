@@ -1,0 +1,29 @@
+# Copy this file to terraform.tfvars and adjust values as needed, or override
+# via -var / -var-file / TF_VAR_ environment variables in CI.
+#
+#   cp terraform.tfvars.example terraform.tfvars
+
+project_name        = "azsre"
+environment         = "dev"
+location            = "eastus"
+resource_group_name = "azure-sre-reliability-platform-rg"
+
+container_image_tag = "latest"
+
+order_service_min_replicas     = 0
+order_service_max_replicas     = 2
+inventory_service_min_replicas = 0
+inventory_service_max_replicas = 2
+
+alert_error_rate_threshold_percent = 5
+alert_latency_p95_threshold_ms     = 2000
+alert_evaluation_window            = "PT5M"
+
+# Add on-call emails here if you want alerts sent somewhere in addition to
+# the self-healing Logic App, e.g. ["oncall@example.com"].
+alert_notification_emails = []
+
+tags = {
+  project   = "azure-sre-reliability-platform"
+  managedBy = "terraform"
+}

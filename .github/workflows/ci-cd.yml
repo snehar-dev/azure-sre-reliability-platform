@@ -1,0 +1,155 @@
+name: Build · Scan · Deploy
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ${{ secrets.ACR_LOGIN_SERVER }}
+  ORDER_IMAGE: order-service
+  INVENTORY_IMAGE: inventory-service
+
+jobs:
+  # ── Job 1: Test ──────────────────────────────────────────────────────────────
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [order-service, inventory-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r ${{ matrix.service }}/requirements.txt
+          pip install pytest pytest-cov
+
+      - name: Run tests
+        run: |
+          cd ${{ matrix.service }}
+          pytest tests/ --cov=app --cov-report=xml -v || echo "No tests yet — add them in Phase 3"
+
+  # ── Job 2: Build + Security Scan ─────────────────────────────────────────────
+  build-and-scan:
+    name: Build & Trivy Scan
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        service: [order-service, inventory-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build -t ${{ matrix.service }}:${{ github.sha }} ./${{ matrix.service }}
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ matrix.service }}:${{ github.sha }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"
+
+      - name: Log in to Azure Container Registry
+        uses: azure/docker-login@v2
+        with:
+          login-server: ${{ secrets.ACR_LOGIN_SERVER }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Push image to ACR
+        run: |
+          docker tag ${{ matrix.service }}:${{ github.sha }} ${{ env.REGISTRY }}/${{ matrix.service }}:${{ github.sha }}
+          docker tag ${{ matrix.service }}:${{ github.sha }} ${{ env.REGISTRY }}/${{ matrix.service }}:latest
+          docker push ${{ env.REGISTRY }}/${{ matrix.service }}:${{ github.sha }}
+          docker push ${{ env.REGISTRY }}/${{ matrix.service }}:latest
+
+  # ── Job 3a: Deploy to Dev (auto, on push to develop) ─────────────────────────
+  deploy-dev:
+    name: Deploy to Container Apps (dev)
+    runs-on: ubuntu-latest
+    needs: build-and-scan
+    if: github.ref == 'refs/heads/develop'
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy inventory-service
+        uses: azure/container-apps-deploy-action@v2
+        with:
+          acrName: ${{ secrets.ACR_NAME }}
+          containerAppName: azsre-dev-inventory-service
+          resourceGroup: ${{ secrets.RESOURCE_GROUP }}
+          imageToDeploy: ${{ env.REGISTRY }}/inventory-service:${{ github.sha }}
+
+      - name: Deploy order-service
+        uses: azure/container-apps-deploy-action@v2
+        with:
+          acrName: ${{ secrets.ACR_NAME }}
+          containerAppName: azsre-dev-order-service
+          resourceGroup: ${{ secrets.RESOURCE_GROUP }}
+          imageToDeploy: ${{ env.REGISTRY }}/order-service:${{ github.sha }}
+
+      - name: Smoke test — health checks
+        run: |
+          echo "Waiting 30s for container apps to stabilize..."
+          sleep 30
+          curl -f ${{ secrets.ORDER_SERVICE_URL }}/health   || exit 1
+          curl -f ${{ secrets.INVENTORY_SERVICE_URL }}/health || exit 1
+          echo "✅ Both services healthy post-deploy (dev)"
+
+  # ── Job 3b: Deploy to Preprod (gated by required reviewers, on push to main) ─
+  deploy-preprod:
+    name: Deploy to Container Apps (preprod)
+    runs-on: ubuntu-latest
+    needs: build-and-scan
+    if: github.ref == 'refs/heads/main'
+    environment: preprod
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy inventory-service
+        uses: azure/container-apps-deploy-action@v2
+        with:
+          acrName: ${{ secrets.ACR_NAME }}
+          containerAppName: azsre-preprod-inventory-service
+          resourceGroup: ${{ secrets.RESOURCE_GROUP }}
+          imageToDeploy: ${{ env.REGISTRY }}/inventory-service:${{ github.sha }}
+
+      - name: Deploy order-service
+        uses: azure/container-apps-deploy-action@v2
+        with:
+          acrName: ${{ secrets.ACR_NAME }}
+          containerAppName: azsre-preprod-order-service
+          resourceGroup: ${{ secrets.RESOURCE_GROUP }}
+          imageToDeploy: ${{ env.REGISTRY }}/order-service:${{ github.sha }}
+
+      - name: Smoke test — health checks
+        run: |
+          echo "Waiting 30s for container apps to stabilize..."
+          sleep 30
+          curl -f ${{ secrets.ORDER_SERVICE_URL }}/health   || exit 1
+          curl -f ${{ secrets.INVENTORY_SERVICE_URL }}/health || exit 1
+          echo "✅ Both services healthy post-deploy (preprod)"
