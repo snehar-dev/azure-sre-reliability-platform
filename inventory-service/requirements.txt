@@ -1,4 +1,4 @@
-flask==3.0.3
+flask==2.3.3
 opencensus-ext-azure==1.1.13
 opencensus-ext-flask==0.8.0
 gunicorn==22.0.0
